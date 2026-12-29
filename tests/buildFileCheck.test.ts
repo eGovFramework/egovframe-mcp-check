@@ -313,6 +313,26 @@ ${deps(
 		expect(moduleForFile("/p/other/X.java", summary, "/p")).toBeUndefined()
 	})
 
+	it.each([
+		["2.0", "", "missing"],
+		["1.0", "", "direct"],
+		["1.0", "<relativePath/>", "missing"],
+		["${revision}", "", "direct"],
+		["[1.0,2.0)", "", "direct"],
+	])("로컬 parent 1.0: 선언 버전 %s, 경로 %s → ptl-mvc %s", (version, relativePath, status) => {
+		const summary = run({
+			"/p/pom.xml": multiRootPom(),
+			"/p/a/pom.xml": pom(`
+${parent("com.ex", "root", version, relativePath)}
+<artifactId>a</artifactId>
+${deps(rte5("psl-dataaccess", "5.0.0"))}
+`),
+		})
+		const child = moduleOf(summary, "a/pom.xml")
+		expect(lib(child, "ptl-mvc")?.status).toBe(status)
+		expect(lib(child, "psl-dataaccess")?.status).toBe("direct")
+	})
+
 	it("내부 모듈 의존: 다른 모듈 좌표를 선언하면 그 모듈의 직접 선언을 합친다", () => {
 		const summary = run({
 			"/p/pom.xml": multiRootPom(["c"]),
