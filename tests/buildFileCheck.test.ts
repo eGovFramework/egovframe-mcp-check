@@ -308,6 +308,69 @@ ${deps(
 		expect(summary.result).toBe("NotFound")
 	})
 
+	describe("Maven 의존성 상속", () => {
+		const mvc = (extra: string, version = "5.0.1") => dep("org.egovframe.rte", "egovframe-rte-ptl-mvc", version, extra)
+
+		it.each([
+			"<scope>test</scope>",
+			"<type>jar</type><optional>true</optional>",
+			"<scope>${test.scope}</scope>",
+			"<optional>${is.optional}</optional>",
+		])("자식의 %s 선언을 제외해도 부모의 compile 선언을 다시 세지 않는다", (extra) => {
+			const properties = props({ "test.scope": "test", "is.optional": "true" })
+			const summary = run({
+				"/p/pom.xml": multiRootPom(),
+				"/p/a/pom.xml": childPom("a", properties + deps(mvc(extra), rte5("psl-dataaccess", "5.0.0"))),
+				"/p/b/pom.xml": childPom("b"),
+			})
+			const a = moduleOf(summary, "a/pom.xml")
+			expect(lib(a, "ptl-mvc")?.status).toBe("missing")
+			expect(a.result).toBe("NotFound")
+			expect(lib(moduleOf(summary, "b/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+		})
+
+		it.each(["<type>test-jar</type>", "<classifier>tests</classifier>", "<type>${jar.type}</type>"])(
+			"치환 전 좌표가 다른 %s 테스트 의존성은 부모의 기본 jar를 대체하지 않는다",
+			(variant) => {
+				const body = props({ "jar.type": "jar" }) + deps(mvc(`${variant}<scope>test</scope>`))
+				const summary = run({ "/p/pom.xml": multiRootPom(), "/p/a/pom.xml": childPom("a", body) })
+				expect(lib(moduleOf(summary, "a/pom.xml"), "ptl-mvc")?.evidence).toBe("declared org.egovframe.rte:egovframe-rte-ptl-mvc:5.0.0")
+			},
+		)
+
+		it("중간 부모의 test 선언을 손자가 runtime으로 다시 바꿀 수 있다", () => {
+			const middle = parent("com.ex", "middle", "1.0")
+			const summary = run({
+				"/p/pom.xml": multiRootPom(),
+				"/p/middle/pom.xml": childPom("middle", "<packaging>pom</packaging>" + deps(mvc("<scope>test</scope>"))),
+				"/p/middle/app/pom.xml": pom(`${middle}<artifactId>app</artifactId>`),
+				"/p/middle/web/pom.xml": pom(`${middle}<artifactId>web</artifactId>` + deps(mvc("<scope>runtime</scope>", "5.0.2"))),
+			})
+			expect(lib(moduleOf(summary, "middle/app/pom.xml"), "ptl-mvc")?.status).toBe("missing")
+			expect(lib(moduleOf(summary, "middle/web/pom.xml"), "ptl-mvc")?.evidence).toContain(":5.0.2")
+		})
+
+		it("같은 POM에서 마지막으로 선언한 test 의존성을 버전 근거로 쓰지 않는다", () => {
+			const summary = run({ "/p/pom.xml": pom(deps(mvc("<scope>compile</scope>"), mvc("<scope>test</scope>"))) })
+			const module = moduleOf(summary, "pom.xml")
+			expect(module.runtime.source).toBe("none")
+			expect(lib(module, "ptl-mvc")?.status).toBe("missing")
+		})
+
+		it("관리 항목의 test scope는 좌표가 일치하고 scope를 생략한 경우에만 적용한다", () => {
+			const managed = (extra = "") => `<dependencyManagement>${deps(mvc(`<scope>test</scope>${extra}`))}</dependencyManagement>`
+			const summary = run({
+				"/p/pom.xml": multiRootPom(["c"]),
+				"/p/a/pom.xml": childPom("a", managed()),
+				"/p/b/pom.xml": childPom("b", managed() + deps(mvc("<scope>compile</scope>"))),
+				"/p/c/pom.xml": childPom("c", managed("<classifier>tests</classifier>")),
+			})
+			expect(lib(moduleOf(summary, "a/pom.xml"), "ptl-mvc")?.status).toBe("missing")
+			expect(lib(moduleOf(summary, "b/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+			expect(lib(moduleOf(summary, "c/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+		})
+	})
+
 	it("멀티 모듈 Maven: 집계 pom Skipped, 자식은 parent 의존성을 물려받고 moduleForFile은 세그먼트로 비교", () => {
 		const summary = run({
 			"/p/pom.xml": multiRootPom(),

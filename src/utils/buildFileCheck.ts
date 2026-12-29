@@ -23,7 +23,7 @@ import {
 import type { GradleBuildModel, VersionCatalog } from "./gradleBuild.js"
 import type { ReadFile } from "./javaIndex.js"
 import { parseMavenPom, resolvePlaceholders } from "./mavenPom.js"
-import type { MavenCoordinate, MavenPomModel } from "./mavenPom.js"
+import type { MavenCoordinate, MavenDependency, MavenPomModel } from "./mavenPom.js"
 import {
 	REQUIRED_LIBRARIES,
 	RUNTIME_MODULE_GRAPH,
@@ -307,6 +307,26 @@ function mavenChain(
 	return { chain }
 }
 
+/** Maven은 속성 치환 전에 선언 좌표로 상속을 병합한다. 버전·scope·optional은 키가 아니다. */
+function mavenDependencyKey(dep: MavenDependency): string {
+	return `${dep.groupId}:${dep.artifactId}:${dep.type ?? "jar"}:${dep.classifier ?? ""}`
+}
+
+function mavenDeclarations(chain: MavenPomModel[], field: "dependencies" | "managedDependencies") {
+	const selected = new Map<string, { model: MavenPomModel; dependency: MavenDependency }>()
+	for (const model of chain) {
+		for (const dependency of model[field]) {
+			const key = mavenDependencyKey(dependency)
+			const previous = selected.get(key)
+			// 자식이 우선하며 같은 POM 안에서 중복되면 마지막 선언을 쓴다.
+			if (!previous || previous.model === model) {
+				selected.set(key, { model, dependency })
+			}
+		}
+	}
+	return selected
+}
+
 function buildMavenModule(
 	ctx: Context,
 	file: string,
@@ -353,19 +373,23 @@ function buildMavenModule(
 	const properties = { ...(bom ? { "egovframe.rte.version": bom.version } : {}), ...baseProperties }
 	const resolve = (value: string) => resolvePlaceholders(value, properties)
 
-	const managed = chain.flatMap((model) => model.managedDependencies)
+	const managed = new Map<string, MavenDependency>()
+	for (const [key, { dependency }] of mavenDeclarations(chain, "managedDependencies")) {
+		managed.set(resolve(key), dependency)
+	}
 	const dependencies: CollectedDependency[] = []
-	const seen = new Set<string>()
-	for (const declaredDependency of chain.flatMap((model) => model.dependencies)) {
-		if (!MAVEN_SCOPES.has(declaredDependency.scope) || declaredDependency.optional) {
+	for (const [key, { dependency: declaredDependency }] of mavenDeclarations(chain, "dependencies")) {
+		// 제외 대상인 자식 선언도 이미 부모를 대체했다. 관리 항목은 생략한 scope와 버전만 보충한다.
+		const entry = managed.size ? managed.get(resolve(key)) : undefined
+		const scope = declaredDependency.scope ?? entry?.scope
+		if (scope && !MAVEN_SCOPES.has(resolve(scope))) {
+			continue
+		}
+		if (declaredDependency.optional && resolve(declaredDependency.optional).toLowerCase() === "true") {
 			continue
 		}
 		const groupId = resolve(declaredDependency.groupId)
 		const artifactId = resolve(declaredDependency.artifactId)
-		if (seen.has(`${groupId}:${artifactId}`)) {
-			continue
-		}
-		seen.add(`${groupId}:${artifactId}`)
 		const report = toModuleKey(artifactId) !== null ? notes : undefined
 		const collected: CollectedDependency = {
 			groupId,
@@ -380,8 +404,7 @@ function buildMavenModule(
 			collected.version = explicit
 			collected.versionOrigin = "explicit"
 		} else if (explicit === undefined) {
-			const entry = managed.find((m) => resolve(m.groupId) === groupId && resolve(m.artifactId) === artifactId)
-			const managedVersion = entry ? resolveVersion(entry.version, properties, report) : undefined
+			const managedVersion = resolveVersion(entry?.version, properties, report)
 			if (managedVersion) {
 				collected.version = managedVersion
 				collected.versionOrigin = "managed"
