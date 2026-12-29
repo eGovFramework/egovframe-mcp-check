@@ -51,10 +51,11 @@ const MODULE_FILES: Record<string, BuildModuleCheck["buildTool"]> = {
 	"build.gradle.kts": "gradle-kts",
 }
 const RUNTIME_VERSION_PROPERTIES = ["egovframe.rte.version", "org.egovframe.rte.version", "egovframework.rte.version"]
-const EGOV_BOM_ARTIFACTS = new Set([
-	"egovframe-web-config-parent",
-	"egovframe-boot-starter-parent",
-	"org.egovframe.boot.starter.parent",
+const EGOV_BOM_GROUPS = new Map([
+	["egovframe-web-config-parent", "org.egovframe.web"],
+	["org.egovframe.web.config.parent", "org.egovframe.web"],
+	["egovframe-boot-starter-parent", "org.egovframe.boot"],
+	["org.egovframe.boot.starter.parent", "org.egovframe.boot"],
 ])
 const RUNTIME_GROUPS = new Set(["org.egovframe.rte", "egovframework.rte"])
 const MAVEN_SCOPES = new Set(["compile", "runtime", "provided"])
@@ -144,7 +145,7 @@ function coordinateText(groupId: string, artifactId: string, version?: string): 
 }
 
 function isEgovBom(coordinate: MavenCoordinate | undefined): coordinate is MavenCoordinate {
-	return coordinate !== undefined && EGOV_BOM_ARTIFACTS.has(coordinate.artifactId)
+	return coordinate !== undefined && EGOV_BOM_GROUPS.get(coordinate.artifactId) === coordinate.groupId
 }
 
 /**

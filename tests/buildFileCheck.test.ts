@@ -104,6 +104,23 @@ describe("checkProjectBuild", () => {
 		expect(summary).toMatchObject({ generation: "5.x", version: "5.0.0", result: "OK" })
 	})
 
+	it("4.3 WAR: 공식 web parent만 버전 없는 실행환경 의존성을 관리한다", () => {
+		const war = (group: string) =>
+			run({
+				"/p/pom.xml": pom(`
+${parent(group, "org.egovframe.web.config.parent", "4.3.2")}
+<artifactId>web</artifactId><packaging>war</packaging>
+${deps(rte4("ptl.mvc"), rte4("psl.dataaccess"))}
+`),
+			})
+		const summary = war("org.egovframe.web")
+		const web = moduleOf(summary, "pom.xml")
+		expect(web.runtime).toMatchObject({ generation: "4.x", version: "4.3.2", source: "bom" })
+		expect(lib(web, "ptl-mvc")?.status).toBe("direct")
+		expect(summary.versionConsistency).toMatchObject({ state: "pass", versions: ["4.3.2"] })
+		expect(moduleOf(war("com.example"), "pom.xml").runtime.source).toBe("artifact-pattern")
+	})
+
 	it("4.3.1형은 속성으로 4.x, 3.10형은 3.x", () => {
 		const summary43 = run({
 			"/p/pom.xml": pom(`
