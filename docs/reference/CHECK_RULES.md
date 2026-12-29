@@ -82,7 +82,9 @@
 
 빌드 파일의 해석 범위는 다음과 같습니다.
 
-- 프로젝트 밖에 있는 parent POM 과 BOM 은 읽지 않습니다. 그곳에서만 선언된 의존성은 `missing` 으로 판정됩니다.
+- Maven 은 `relativePath`(기본값 `../pom.xml`)로 찾은 프로젝트 안의 부모 POM 과 자식이 선언한 부모의 `groupId`·`artifactId`를 대조합니다. `<relativePath/>`를 지정하거나 양쪽의 고정 버전이 다르면 로컬 부모의 의존성·속성·BOM import 를 상속하지 않습니다.
+- `${revision}` 같은 속성 참조나 `[1.0,2.0)` 같은 버전 범위는 문자열이 다르다는 이유만으로 부모를 제외하지 않습니다. 이 정적 검사는 Maven 이 실제로 선택한 부모나 관리 버전을 보장하지 않습니다.
+- 프로젝트 밖의 부모 POM 과 BOM 은 읽지 않습니다. 외부 부모가 위의 공식 BOM 좌표와 일치하면 선언된 버전에서 실행환경 버전을 추정하지만, 외부 파일에만 선언된 의존성은 `missing` 으로 판정됩니다.
 - Maven 은 scope 가 `compile`, `runtime`, `provided` 이고 optional 이 아닌 의존성만 봅니다. 기본으로 활성화되지 않는 profile 의 의존성은 보지 않습니다.
 - Gradle 은 `implementation`, `api`, `compile`, `runtimeOnly`, `compileOnly` 구성의 의존성만 봅니다.
 - `org.egovframe.boot` 그룹의 `egovframe-boot-starter-*` 는 실행환경 모듈을 끌어오는 것으로 보지 않습니다. 이 스타터만 선언한 모듈은 필수 라이브러리가 `missing` 으로 판정됩니다.
