@@ -373,9 +373,17 @@ function buildMavenModule(
 	const properties = { ...(bom ? { "egovframe.rte.version": bom.version } : {}), ...baseProperties }
 	const resolve = (value: string) => resolvePlaceholders(value, properties)
 
-	const managed = new Map<string, MavenDependency>()
+	const managed = new Map<string, Pick<MavenDependency, "scope" | "version">>()
 	for (const [key, { dependency }] of mavenDeclarations(chain, "managedDependencies")) {
-		managed.set(resolve(key), dependency)
+		const resolvedKey = resolve(key)
+		const first = managed.get(resolvedKey)
+		// Maven 3: 치환 후 같은 좌표가 되면 앞선 선언의 빈 필드만 보충한다.
+		// BOM import가 있으면 관리 항목 주입 전에 importer가 키별 마지막 선언만 남긴다.
+		if (first && !chain.some((model) => model.importedBoms.length > 0)) {
+			managed.set(resolvedKey, { scope: first.scope ?? dependency.scope, version: first.version ?? dependency.version })
+		} else {
+			managed.set(resolvedKey, dependency)
+		}
 	}
 	const dependencies: CollectedDependency[] = []
 	for (const [key, { dependency: declaredDependency }] of mavenDeclarations(chain, "dependencies")) {
