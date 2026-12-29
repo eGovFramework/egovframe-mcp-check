@@ -19,12 +19,12 @@ export interface MavenExclusion {
 }
 
 export interface MavenDependency extends MavenCoordinate {
-	/** 기본 "compile" */
-	scope: string
-	/** 기본 false */
-	optional: boolean
+	/** 속성 치환과 dependencyManagement 적용 전의 선언값 */
+	scope?: string
+	optional?: string
 	exclusions: MavenExclusion[]
 	type?: string
+	classifier?: string
 }
 
 export interface MavenPomModel {
@@ -249,8 +249,9 @@ function readDependency(element: XmlElement): MavenDependency {
 		groupId: childText(element, "groupId") ?? "",
 		artifactId: childText(element, "artifactId") ?? "",
 		version: nonEmpty(childText(element, "version")),
-		scope: nonEmpty(childText(element, "scope")) ?? "compile",
-		optional: childText(element, "optional")?.toLowerCase() === "true",
+		scope: nonEmpty(childText(element, "scope")),
+		optional: nonEmpty(childText(element, "optional")),
+		classifier: nonEmpty(childText(element, "classifier")),
 		exclusions: childrenNamed(child(element, "exclusions"), "exclusion").map((exclusion) => ({
 			groupId: childText(exclusion, "groupId") ?? "",
 			artifactId: childText(exclusion, "artifactId") ?? "",
