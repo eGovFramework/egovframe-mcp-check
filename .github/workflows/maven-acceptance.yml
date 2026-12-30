@@ -1,0 +1,66 @@
+name: Maven template acceptance
+on:
+  push:
+    branches: [main, develop, 'ci/**']
+  pull_request:
+    branches: [main, develop]
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21, 25]
+    env:
+      EGOV_ACCEPTANCE_DIR: ${{ github.workspace }}/fixtures
+      EGOV_ACCEPTANCE_VERSION: '4.3.2'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - run: npm ci
+      - name: Extract the six official acceptance projects
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$EGOV_ACCEPTANCE_DIR"
+          for name in web boot-web template-common-components boot-simple-backend boot-batch-db-web msa-portal-backend; do
+            gh release download "v$EGOV_ACCEPTANCE_VERSION" -R eGovFramework/egovframe-templates-download \
+              --pattern "egovframe-$name.zip" --dir "$RUNNER_TEMP"
+            unzip -q "$RUNNER_TEMP/egovframe-$name.zip" -d "$EGOV_ACCEPTANCE_DIR/egovframe-$name"
+          done
+          test -f "$EGOV_ACCEPTANCE_DIR/egovframe-msa-portal-backend/msa-board-service/build.gradle"
+      - name: Verify Web and Boot Web dependency versions with Maven
+        run: |
+          for name in web boot-web; do
+            pom="$EGOV_ACCEPTANCE_DIR/egovframe-$name/pom.xml"
+            sed -i -e 's/###GROUP_ID###/org.example/g' -e "s/###ARTIFACT_ID###/$name/g" \
+              -e 's/###VERSION###/1.0.0/g' -e "s/###NAME###/$name/g" \
+              -e 's|###URL###|https://example.org|g' "$pom"
+            mvn -B -ntp -f "$pom" help:effective-pom -Doutput="$RUNNER_TEMP/$name.xml"
+          done
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          for name in ('web', 'boot-web'):
+              root = ET.parse(Path(os.environ['RUNNER_TEMP']) / f'{name}.xml')
+              versions = {d.findtext('{*}artifactId'): d.findtext('{*}version')
+                          for d in root.findall('./{*}dependencies/{*}dependency')
+                          if d.findtext('{*}groupId') == 'org.egovframe.rte'}
+              for module in ('ptl.mvc', 'psl.dataaccess', 'fdl.idgnr', 'fdl.property'):
+                  version = versions['org.egovframe.rte.' + module]
+                  print(name, module, version)
+                  assert version == os.environ['EGOV_ACCEPTANCE_VERSION']
+          PY
+      - run: npm test

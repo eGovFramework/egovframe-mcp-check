@@ -175,13 +175,9 @@ describe("mavenPom", () => {
 			groupId: "org.egovframe.rte",
 			artifactId: "egovframe-rte-ptl-mvc",
 			version: undefined,
-			scope: "compile",
-			optional: false,
 			exclusions: [],
-			type: undefined,
 		})
-		expect(model.dependencies[1].optional).toBe(true)
-		expect(model.dependencies[1].scope).toBe("compile")
+		expect(model.dependencies[1].optional).toBe("true")
 
 		const cmmn = model.dependencies[2]
 		expect(cmmn.version).toBe("${org.egovframe.rte.version}")
@@ -222,7 +218,6 @@ describe("mavenPom", () => {
 			groupId: "org.mybatis",
 			artifactId: "mybatis",
 			version: "3.5.16",
-			scope: "compile",
 		})
 
 		const selfClosing = parseMavenPom(

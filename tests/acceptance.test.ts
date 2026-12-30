@@ -10,6 +10,7 @@ import { rgPath as packagedRgPath } from "@vscode/ripgrep"
  *   EGOV_ACCEPTANCE_DIR=/path/to/dir npx vitest run src/utils/__tests__/acceptance.spec.ts
  */
 const ACCEPTANCE_DIR = process.env.EGOV_ACCEPTANCE_DIR ?? ""
+const isLegacyRelease = process.env.EGOV_ACCEPTANCE_VERSION === "4.3.2"
 
 /** 저장소 node_modules에 npm이 설치한 @vscode/ripgrep 플랫폼 패키지의 rg가 있으면 ripgrep으로 돈다 */
 const bundledRg = typeof packagedRgPath === "string" && fs.existsSync(packagedRgPath) ? packagedRgPath : null
@@ -93,8 +94,12 @@ describe.skipIf(!ACCEPTANCE_DIR)("아키텍처 점검 인수 검증 (공식 템�
 				expect(sample.result).toBe("OK")
 				expect(sample.daoStyle).toBe("mapperInterface")
 				expect(sample.check2Detail).toBe("egov")
-				expect(sample.check3Detail).toBe("5.x")
+				expect(sample.check3Detail).toBe(isLegacyRelease ? "4.x" : "5.x")
 				expect(results.project?.result).toBe("OK")
+				if (isLegacyRelease) {
+					expect(results.project?.version).toBe("4.3.2")
+					expect(results.project?.versionConsistency.state).toBe("pass")
+				}
 				if (name === "egovframe-boot-web") {
 					expect(skippedOf(results, "EgovConfigMapper.java")?.reason).toBe("configuration")
 				}
@@ -164,18 +169,26 @@ describe.skipIf(!ACCEPTANCE_DIR)("아키텍처 점검 인수 검증 (공식 템�
 	)
 
 	it.skipIf(!fs.existsSync(projectDir("egovframe-msa-portal-backend/msa-board-service")))(
-		"egovframe-msa-portal-backend/msa-board-service: project Unknown, fdl-logging unknown",
+		"egovframe-msa-portal-backend/msa-board-service: 필수 라이브러리의 누락·제외·전이 여부 구분",
 		async () => {
 			const name = "egovframe-msa-portal-backend/msa-board-service"
 			const results = await run(name)
 			summarize(name, results)
 
-			expect(results.project?.result).toBe("Unknown")
 			const libs = results.project?.modules.flatMap((m) => m.requiredLibraries) ?? []
 			expect(libs.find((l) => l.name === "fdl-cmmn")?.status).toBe("direct")
 			const logging = libs.find((l) => l.name === "fdl-logging")
-			expect(logging?.status).toBe("unknown")
-			expect(logging?.evidence).toContain("may be transitive via org.egovframe.cloud:egovframe-cloud-module-common")
+			if (isLegacyRelease) {
+				expect(results.project?.result).toBe("NotFound")
+				expect(results.project?.version).toBe("4.3.2")
+				expect(libs.find((l) => l.name === "ptl-mvc")?.status).toBe("missing")
+				expect(libs.find((l) => l.name === "psl-dataaccess")?.status).toBe("missing")
+				expect(logging).toMatchObject({ status: "excluded", via: ["fdl-cmmn", "fdl-logging"] })
+			} else {
+				expect(results.project?.result).toBe("Unknown")
+				expect(logging?.status).toBe("unknown")
+				expect(logging?.evidence).toContain("may be transitive via org.egovframe.cloud:egovframe-cloud-module-common")
+			}
 		},
 		TIMEOUT,
 	)

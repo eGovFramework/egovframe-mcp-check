@@ -49,7 +49,7 @@
 | source | 근거 |
 |--------|------|
 | `property` | 버전 속성 (`egovframe.rte.version`, `org.egovframe.rte.version`, `egovframework.rte.version`) |
-| `bom` | BOM (parent 또는 import). `egovframe-web-config-parent`, `egovframe-boot-starter-parent`, `org.egovframe.boot.starter.parent` 를 인식하고, 그 버전을 실행환경 버전으로 봅니다. |
+| `bom` | BOM (parent 또는 import). `org.egovframe.web` 그룹의 `egovframe-web-config-parent`와 `org.egovframe.web.config.parent`, `org.egovframe.boot` 그룹의 `egovframe-boot-starter-parent`와 `org.egovframe.boot.starter.parent`의 버전을 실행환경 버전으로 봅니다. Maven import·Gradle platform의 그룹 변수는 선언된 속성으로 해석하며, 그룹을 확인할 수 없으면 BOM 근거로 쓰지 않습니다. |
 | `dependency-version` | 실행환경 의존성에 적힌 버전 |
 | `artifact-pattern` | 실행환경 아티팩트의 이름 패턴 |
 | `manual` | `runtimeGeneration` 파라미터로 지정한 세대 |
@@ -82,8 +82,13 @@
 
 빌드 파일의 해석 범위는 다음과 같습니다.
 
-- 프로젝트 밖에 있는 parent POM 과 BOM 은 읽지 않습니다. 그곳에서만 선언된 의존성은 `missing` 으로 판정됩니다.
+- Maven 은 `relativePath`(기본값 `../pom.xml`)로 찾은 프로젝트 안의 부모 POM 과 자식이 선언한 부모의 `groupId`·`artifactId`를 대조합니다. `<relativePath/>`를 지정하거나 양쪽의 고정 버전이 다르면 로컬 부모의 의존성·속성·BOM import 를 상속하지 않습니다.
+- `${revision}` 같은 속성 참조나 `[1.0,2.0)` 같은 버전 범위는 문자열이 다르다는 이유만으로 부모를 제외하지 않습니다. 이 정적 검사는 Maven 이 실제로 선택한 부모나 관리 버전을 보장하지 않습니다.
+- 프로젝트 밖의 부모 POM 과 BOM 은 읽지 않습니다. 외부 부모가 위의 공식 BOM 좌표와 일치하면 선언된 버전에서 실행환경 버전을 추정하지만, 외부 파일에만 선언된 의존성은 `missing` 으로 판정됩니다.
 - Maven 은 scope 가 `compile`, `runtime`, `provided` 이고 optional 이 아닌 의존성만 봅니다. 기본으로 활성화되지 않는 profile 의 의존성은 보지 않습니다.
+  - 프로젝트 안의 부모와 자식에 같은 `groupId:artifactId:type:classifier`가 있으면 자식 선언을 먼저 적용합니다. 속성을 치환하기 전의 좌표를 비교하며, `type`의 기본값은 `jar`입니다. `type`이나 `classifier`가 다르면 별도 의존성입니다.
+  - 자식이 `test`나 `optional=true`로 바꾼 항목은 부모에 있어도 다시 세지 않습니다. 생략한 `scope`는 일치하는 `dependencyManagement` 항목에서 가져오며, 거기에도 없으면 `compile`입니다.
+  - 속성을 치환한 뒤에만 관리 좌표가 겹치면 Maven 3 기준으로 자식부터 버전과 `scope`의 빈 값만 보충합니다. BOM import가 있으면 관리 항목을 주입하기 전에 같은 좌표의 마지막 선언만 남깁니다. 외부 BOM 내용은 읽지 않습니다.
 - Gradle 은 `implementation`, `api`, `compile`, `runtimeOnly`, `compileOnly` 구성의 의존성만 봅니다.
 - `org.egovframe.boot` 그룹의 `egovframe-boot-starter-*` 는 실행환경 모듈을 끌어오는 것으로 보지 않습니다. 이 스타터만 선언한 모듈은 필수 라이브러리가 `missing` 으로 판정됩니다.
 - 프로젝트 안의 parent 체인, 모듈 사이의 의존, Gradle 의 `apply from` 은 각각 5단계까지 따라갑니다.

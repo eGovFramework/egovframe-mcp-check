@@ -38,6 +38,9 @@ const props = (entries: Record<string, string>) =>
 const rte5 = (name: string, version?: string) => dep("org.egovframe.rte", `egovframe-rte-${name}`, version)
 const rte4 = (name: string, version?: string, extra = "") => dep("org.egovframe.rte", `org.egovframe.rte.${name}`, version, extra)
 const rte3 = (name: string, version?: string) => dep("egovframework.rte", `egovframework.rte.${name}`, version)
+const management = (...items: string[]) => `<dependencyManagement>${deps(...items)}</dependencyManagement>`
+const bootBomImport = (group: string, ...items: string[]) =>
+	management(dep(group, "egovframe-boot-starter-parent", "5.1.0", "<type>pom</type><scope>import</scope>"), ...items)
 
 const web51Pom = pom(`
 ${parent("org.egovframe.web", "egovframe-web-config-parent", "5.0.0")}
@@ -102,6 +105,23 @@ describe("checkProjectBuild", () => {
 			evidence: "managed by BOM egovframe-web-config-parent:5.0.0",
 		})
 		expect(summary).toMatchObject({ generation: "5.x", version: "5.0.0", result: "OK" })
+	})
+
+	it("4.3 WAR: 공식 web parent만 버전 없는 실행환경 의존성을 관리한다", () => {
+		const war = (group: string) =>
+			run({
+				"/p/pom.xml": pom(`
+${parent(group, "org.egovframe.web.config.parent", "4.3.2")}
+<artifactId>web</artifactId><packaging>war</packaging>
+${deps(rte4("ptl.mvc"), rte4("psl.dataaccess"))}
+`),
+			})
+		const summary = war("org.egovframe.web")
+		const web = moduleOf(summary, "pom.xml")
+		expect(web.runtime).toMatchObject({ generation: "4.x", version: "4.3.2", source: "bom" })
+		expect(lib(web, "ptl-mvc")?.status).toBe("direct")
+		expect(summary.versionConsistency).toMatchObject({ state: "pass", versions: ["4.3.2"] })
+		expect(moduleOf(war("com.example"), "pom.xml").runtime.source).toBe("artifact-pattern")
 	})
 
 	it("4.3.1형은 속성으로 4.x, 3.10형은 3.x", () => {
@@ -288,6 +308,69 @@ ${deps(
 		expect(summary.result).toBe("NotFound")
 	})
 
+	describe("Maven 의존성 상속", () => {
+		const mvc = (extra: string, version = "5.0.1") => dep("org.egovframe.rte", "egovframe-rte-ptl-mvc", version, extra)
+
+		it.each([
+			"<scope>test</scope>",
+			"<type>jar</type><optional>true</optional>",
+			"<scope>${test.scope}</scope>",
+			"<optional>${is.optional}</optional>",
+		])("자식의 %s 선언을 제외해도 부모의 compile 선언을 다시 세지 않는다", (extra) => {
+			const properties = props({ "test.scope": "test", "is.optional": "true" })
+			const summary = run({
+				"/p/pom.xml": multiRootPom(),
+				"/p/a/pom.xml": childPom("a", properties + deps(mvc(extra), rte5("psl-dataaccess", "5.0.0"))),
+				"/p/b/pom.xml": childPom("b"),
+			})
+			const a = moduleOf(summary, "a/pom.xml")
+			expect(lib(a, "ptl-mvc")?.status).toBe("missing")
+			expect(a.result).toBe("NotFound")
+			expect(lib(moduleOf(summary, "b/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+		})
+
+		it.each(["<type>test-jar</type>", "<classifier>tests</classifier>", "<type>${jar.type}</type>"])(
+			"치환 전 좌표가 다른 %s 테스트 의존성은 부모의 기본 jar를 대체하지 않는다",
+			(variant) => {
+				const body = props({ "jar.type": "jar" }) + deps(mvc(`${variant}<scope>test</scope>`))
+				const summary = run({ "/p/pom.xml": multiRootPom(), "/p/a/pom.xml": childPom("a", body) })
+				expect(lib(moduleOf(summary, "a/pom.xml"), "ptl-mvc")?.evidence).toBe("declared org.egovframe.rte:egovframe-rte-ptl-mvc:5.0.0")
+			},
+		)
+
+		it("중간 부모의 test 선언을 손자가 runtime으로 다시 바꿀 수 있다", () => {
+			const middle = parent("com.ex", "middle", "1.0")
+			const summary = run({
+				"/p/pom.xml": multiRootPom(),
+				"/p/middle/pom.xml": childPom("middle", "<packaging>pom</packaging>" + deps(mvc("<scope>test</scope>"))),
+				"/p/middle/app/pom.xml": pom(`${middle}<artifactId>app</artifactId>`),
+				"/p/middle/web/pom.xml": pom(`${middle}<artifactId>web</artifactId>` + deps(mvc("<scope>runtime</scope>", "5.0.2"))),
+			})
+			expect(lib(moduleOf(summary, "middle/app/pom.xml"), "ptl-mvc")?.status).toBe("missing")
+			expect(lib(moduleOf(summary, "middle/web/pom.xml"), "ptl-mvc")?.evidence).toContain(":5.0.2")
+		})
+
+		it("같은 POM에서 마지막으로 선언한 test 의존성을 버전 근거로 쓰지 않는다", () => {
+			const summary = run({ "/p/pom.xml": pom(deps(mvc("<scope>compile</scope>"), mvc("<scope>test</scope>"))) })
+			const module = moduleOf(summary, "pom.xml")
+			expect(module.runtime.source).toBe("none")
+			expect(lib(module, "ptl-mvc")?.status).toBe("missing")
+		})
+
+		it("관리 항목의 test scope는 좌표가 일치하고 scope를 생략한 경우에만 적용한다", () => {
+			const managed = (extra = "") => `<dependencyManagement>${deps(mvc(`<scope>test</scope>${extra}`))}</dependencyManagement>`
+			const summary = run({
+				"/p/pom.xml": multiRootPom(["c"]),
+				"/p/a/pom.xml": childPom("a", managed()),
+				"/p/b/pom.xml": childPom("b", managed() + deps(mvc("<scope>compile</scope>"))),
+				"/p/c/pom.xml": childPom("c", managed("<classifier>tests</classifier>")),
+			})
+			expect(lib(moduleOf(summary, "a/pom.xml"), "ptl-mvc")?.status).toBe("missing")
+			expect(lib(moduleOf(summary, "b/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+			expect(lib(moduleOf(summary, "c/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+		})
+	})
+
 	it("멀티 모듈 Maven: 집계 pom Skipped, 자식은 parent 의존성을 물려받고 moduleForFile은 세그먼트로 비교", () => {
 		const summary = run({
 			"/p/pom.xml": multiRootPom(),
@@ -311,6 +394,148 @@ ${deps(
 		expect(moduleForFile("/p/a/src/main/java/X.java", summary, "/p")?.buildFile).toBe("a/pom.xml")
 		expect(moduleForFile("C:\\p\\a\\src\\main\\java\\X.java", summary, "C:\\p")?.buildFile).toBe("a/pom.xml")
 		expect(moduleForFile("/p/other/X.java", summary, "/p")).toBeUndefined()
+	})
+
+	it.each([
+		["2.0", "", "missing"],
+		["1.0", "", "direct"],
+		["1.0", "<relativePath/>", "missing"],
+		["${revision}", "", "direct"],
+		["[1.0,2.0)", "", "direct"],
+	])("로컬 parent 1.0: 선언 버전 %s, 경로 %s → ptl-mvc %s", (version, relativePath, status) => {
+		const summary = run({
+			"/p/pom.xml": multiRootPom(),
+			"/p/a/pom.xml": pom(`
+${parent("com.ex", "root", version, relativePath)}
+<artifactId>a</artifactId>
+${deps(rte5("psl-dataaccess", "5.0.0"))}
+`),
+		})
+		const child = moduleOf(summary, "a/pom.xml")
+		expect(lib(child, "ptl-mvc")?.status).toBe(status)
+		expect(lib(child, "psl-dataaccess")?.status).toBe("direct")
+	})
+
+	it.each([
+		{ group: "org.egovframe.web", source: "bom", version: "4.3.2" },
+		{ group: "com.example", source: "artifact-pattern", version: undefined },
+	])("로컬 부모 버전이 다르면 선언된 외부 부모의 그룹($group)을 판정한다", ({ group, source, version }) => {
+		const artifact = "org.egovframe.web.config.parent"
+		const summary = run({
+			"/p/pom.xml": pom(`
+<groupId>${group}</groupId><artifactId>${artifact}</artifactId><version>4.3.1</version><packaging>pom</packaging>
+${deps(rte4("ptl.mvc", "4.3.1"))}
+`),
+			"/p/a/pom.xml": pom(`
+${parent(group, artifact, "4.3.2")}
+<artifactId>a</artifactId><packaging>war</packaging>
+${deps(rte4("psl.dataaccess"))}
+`),
+		})
+		const child = moduleOf(summary, "a/pom.xml")
+		expect(lib(child, "ptl-mvc")?.status).toBe("missing")
+		expect(lib(child, "psl-dataaccess")?.status).toBe("direct")
+		expect(child.runtime.source).toBe(source)
+		expect(child.runtime.version).toBe(version)
+	})
+
+	const localParent = (body: string, properties: Record<string, string> = {}) => pom(`
+<groupId>com.ex</groupId><artifactId>root</artifactId><version>1.0</version><packaging>pom</packaging>
+${props({ "bom.group": "org.egovframe.boot", ...properties })}
+${body}
+`)
+
+	it.each(["1.0", "${revision}"])("부모 버전 %s: 로컬 부모의 BOM import와 그룹 속성을 상속한다", (version) => {
+		const summary = run({
+			"/p/pom.xml": localParent(bootBomImport("${bom.group}")),
+			"/p/a/pom.xml": pom(`${parent("com.ex", "root", version)}<artifactId>a</artifactId>${deps(rte5("ptl-mvc"))}`),
+		})
+		expect(moduleOf(summary, "a/pom.xml").runtime).toMatchObject({ source: "bom", version: "5.1.0" })
+		expect(summary.versionConsistency).toMatchObject({ state: "pass", versions: ["5.1.0"] })
+	})
+
+	it("버전이 다른 로컬 부모의 관리 scope는 자식 의존성을 제외하지 않는다", () => {
+		const managed = dep("org.egovframe.rte", "egovframe-rte-ptl-mvc", "5.1.0", "<scope>test</scope>")
+		const summary = run({
+			"/p/pom.xml": localParent(management(managed)),
+			"/p/a/pom.xml": childPom("a", deps(rte5("ptl-mvc", "5.1.0"))),
+			"/p/b/pom.xml": pom(`${parent("com.ex", "root", "2.0")}<artifactId>b</artifactId>${deps(rte5("ptl-mvc", "5.1.0"))}`),
+		})
+		expect(lib(moduleOf(summary, "a/pom.xml"), "ptl-mvc")?.status).toBe("missing")
+		expect(lib(moduleOf(summary, "b/pom.xml"), "ptl-mvc")?.status).toBe("direct")
+	})
+
+	it.each(["<scope>test</scope>", "<optional>${is.optional}</optional>"])(
+		"BOM은 상속하되 자식의 %s 선언은 필수 라이브러리와 혼합 빌드의 버전 비교에서 제외한다",
+		(extra) => {
+			const excluded = dep("org.egovframe.rte", "egovframe-rte-ptl-mvc", "5.0.0", extra)
+			const summary = run({
+				"/p/pom.xml": localParent(bootBomImport("${bom.group}") + deps(rte5("ptl-mvc"))),
+				"/p/a/pom.xml": childPom("a", props({ "is.optional": "true" }) + deps(excluded, rte5("psl-dataaccess"))),
+				"/p/b/pom.xml": childPom("b", deps(rte5("psl-dataaccess"))),
+				"/p/api/build.gradle": `dependencies {
+	implementation platform("org.egovframe.boot:egovframe-boot-starter-parent:5.1.0")
+	implementation "org.egovframe.rte:egovframe-rte-ptl-mvc"
+}`,
+			})
+			const a = moduleOf(summary, "a/pom.xml")
+			expect(a.runtime).toMatchObject({ source: "bom", version: "5.1.0" })
+			expect(lib(a, "ptl-mvc")?.status).toBe("missing")
+			expect(a.result).toBe("NotFound")
+			expect(moduleOf(summary, "b/pom.xml").result).toBe("OK")
+			expect(moduleOf(summary, "api/build.gradle").runtime).toMatchObject({ source: "bom", version: "5.1.0" })
+			expect(summary.versionConsistency).toMatchObject({ state: "pass", versions: ["5.1.0"] })
+		},
+	)
+
+	it.each([
+		{ scope: "runtime", withImport: false, status: "direct" },
+		{ scope: "", withImport: false, status: "missing" },
+		{ scope: "runtime", withImport: true, status: "missing" },
+	])("치환 뒤 겹치는 Maven 관리 좌표: scope=$scope, import=$withImport", ({ scope, withImport, status }) => {
+		const managed = (group: string, version: string, value: string) =>
+			dep(group, "egovframe-rte-ptl-mvc", version, value ? `<scope>${value}</scope>` : "")
+		const inherited = managed("${rte.group}", "5.0.0", "test")
+		const root = withImport ? bootBomImport("${bom.group}", inherited) : management(inherited)
+		const child = managed("org.egovframe.rte", "5.1.0", scope)
+		const summary = run({
+			"/p/pom.xml": localParent(root, { "rte.group": "org.egovframe.rte" }),
+			"/p/a/pom.xml": childPom("a", management(child) + deps(rte5("ptl-mvc"))),
+		})
+		const a = moduleOf(summary, "a/pom.xml")
+		expect(lib(a, "ptl-mvc")?.status).toBe(status)
+		if (status === "direct") {
+			expect(a.runtime).toMatchObject({ source: "dependency-version", version: "5.1.0" })
+		}
+	})
+
+	it("버전이 다른 로컬 부모의 속성으로 자식의 BOM 그룹을 해석하지 않는다", () => {
+		const summary = run({
+			"/p/pom.xml": localParent(""),
+			"/p/a/pom.xml": pom(`
+${parent("com.ex", "root", "2.0")}
+<artifactId>a</artifactId>
+${bootBomImport("${bom.group}")}
+${deps(rte5("ptl-mvc"))}
+`),
+		})
+		expect(moduleOf(summary, "a/pom.xml").runtime.source).toBe("artifact-pattern")
+		expect(summary.versionConsistency.state).toBe("skipped")
+	})
+
+	it("Maven import와 Gradle platform이 같은 BOM의 관리 버전을 일관되게 판정한다", () => {
+		const summary = run({
+			"/p/web/pom.xml": pom(`<artifactId>web</artifactId>${bootBomImport("org.egovframe.boot")}${deps(rte5("ptl-mvc"))}`),
+			"/p/api/build.gradle": `
+dependencies {
+	implementation platform("org.egovframe.boot:egovframe-boot-starter-parent:5.1.0")
+	implementation "org.egovframe.rte:egovframe-rte-ptl-mvc"
+}`,
+		})
+		for (const file of ["web/pom.xml", "api/build.gradle"]) {
+			expect(moduleOf(summary, file).runtime).toMatchObject({ source: "bom", version: "5.1.0" })
+		}
+		expect(summary.versionConsistency).toMatchObject({ state: "pass", versions: ["5.1.0"] })
 	})
 
 	it("내부 모듈 의존: 다른 모듈 좌표를 선언하면 그 모듈의 직접 선언을 합친다", () => {
@@ -386,6 +611,33 @@ ${props({ revision: "5.0.2" })}
 		expect(generations.generation).toBe("unknown")
 		expect(generations.versionConsistency).toMatchObject({ state: "fail", evidence: "mixed generations" })
 		expect(generations.result).toBe("NotFound")
+	})
+
+	it("import BOM은 groupId 속성을 풀고, 확인할 수 없는 그룹의 동명 BOM은 건너뛴다", () => {
+		const scope = "<type>pom</type><scope>import</scope>"
+		const summary = run({
+			"/p/pom.xml": pom(`
+${props({ "bom.group": "org.egovframe.boot" })}
+<dependencyManagement><dependencies>
+${dep("${other.group}", "egovframe-boot-starter-parent", "5.0.0", scope)}
+${dep("${bom.group}", "egovframe-boot-starter-parent", "5.1.0", scope)}
+</dependencies></dependencyManagement>
+${deps(rte5("ptl-mvc"), rte5("psl-dataaccess"))}
+`),
+		})
+		expect(moduleOf(summary, "pom.xml").runtime).toMatchObject({ source: "bom", version: "5.1.0" })
+	})
+
+	it("Gradle platform의 그룹 변수를 gradle.properties에서 해석한다", () => {
+		const summary = run({
+			"/p/gradle.properties": "bomGroup=org.egovframe.boot",
+			"/p/build.gradle": `
+dependencies {
+	implementation platform("$bomGroup:egovframe-boot-starter-parent:5.1.0")
+	implementation 'org.egovframe.rte:egovframe-rte-ptl-mvc'
+}`,
+		})
+		expect(moduleOf(summary, "build.gradle").runtime).toMatchObject({ source: "bom", version: "5.1.0" })
 	})
 
 	it("dependencyManagement import BOM은 ${egovframe.rte.version}을 경고 없이 푼다", () => {

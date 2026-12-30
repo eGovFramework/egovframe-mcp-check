@@ -23,7 +23,7 @@ import {
 import type { GradleBuildModel, VersionCatalog } from "./gradleBuild.js"
 import type { ReadFile } from "./javaIndex.js"
 import { parseMavenPom, resolvePlaceholders } from "./mavenPom.js"
-import type { MavenCoordinate, MavenPomModel } from "./mavenPom.js"
+import type { MavenCoordinate, MavenDependency, MavenPomModel } from "./mavenPom.js"
 import {
 	REQUIRED_LIBRARIES,
 	RUNTIME_MODULE_GRAPH,
@@ -51,10 +51,11 @@ const MODULE_FILES: Record<string, BuildModuleCheck["buildTool"]> = {
 	"build.gradle.kts": "gradle-kts",
 }
 const RUNTIME_VERSION_PROPERTIES = ["egovframe.rte.version", "org.egovframe.rte.version", "egovframework.rte.version"]
-const EGOV_BOM_ARTIFACTS = new Set([
-	"egovframe-web-config-parent",
-	"egovframe-boot-starter-parent",
-	"org.egovframe.boot.starter.parent",
+const EGOV_BOM_GROUPS = new Map([
+	["egovframe-web-config-parent", "org.egovframe.web"],
+	["org.egovframe.web.config.parent", "org.egovframe.web"],
+	["egovframe-boot-starter-parent", "org.egovframe.boot"],
+	["org.egovframe.boot.starter.parent", "org.egovframe.boot"],
 ])
 const RUNTIME_GROUPS = new Set(["org.egovframe.rte", "egovframework.rte"])
 const MAVEN_SCOPES = new Set(["compile", "runtime", "provided"])
@@ -143,8 +144,13 @@ function coordinateText(groupId: string, artifactId: string, version?: string): 
 	return version ? `${groupId}:${artifactId}:${version}` : `${groupId}:${artifactId}`
 }
 
-function isEgovBom(coordinate: MavenCoordinate | undefined): coordinate is MavenCoordinate {
-	return coordinate !== undefined && EGOV_BOM_ARTIFACTS.has(coordinate.artifactId)
+function isEgovBom(coordinate: MavenCoordinate, properties?: Record<string, string>): boolean {
+	const expected = EGOV_BOM_GROUPS.get(coordinate.artifactId)
+	if (!expected) {
+		return false
+	}
+	const groupId = properties ? resolvePlaceholders(coordinate.groupId, properties) : coordinate.groupId
+	return groupId === expected
 }
 
 /**
@@ -266,6 +272,11 @@ function internalParentFile(ctx: Context, file: string, parent: NonNullable<Mave
 	return ctx.has(nested) ? nested : undefined
 }
 
+// 속성 치환이나 버전 범위 판정이 필요한 경우에는 문자열 차이만으로 상속을 끊지 않는다.
+function isFixedVersion(version: string | undefined): boolean {
+	return !!version && !version.includes("${") && !version.startsWith("[") && !version.startsWith("(")
+}
+
 /** 자기 pom + 프로젝트 안 parent 체인(최대 5단)과, 체인 끝의 외부 parent */
 function mavenChain(
 	ctx: Context,
@@ -283,7 +294,8 @@ function mavenChain(
 		const matches =
 			model !== undefined &&
 			(!parent.artifactId || model.artifactId === parent.artifactId) &&
-			(!parent.groupId || !model.groupId || model.groupId === parent.groupId)
+			(!parent.groupId || !model.groupId || model.groupId === parent.groupId) &&
+			(parent.version === model.version || !isFixedVersion(parent.version) || !isFixedVersion(model.version))
 		if (!parentFile || !model || !matches) {
 			return depth < MAX_DEPTH ? { chain, externalParent: parent } : { chain }
 		}
@@ -293,6 +305,26 @@ function mavenChain(
 		currentFile = parentFile
 	}
 	return { chain }
+}
+
+/** Maven은 속성 치환 전에 선언 좌표로 상속을 병합한다. 버전·scope·optional은 키가 아니다. */
+function mavenDependencyKey(dep: MavenDependency): string {
+	return `${dep.groupId}:${dep.artifactId}:${dep.type ?? "jar"}:${dep.classifier ?? ""}`
+}
+
+function mavenDeclarations(chain: MavenPomModel[], field: "dependencies" | "managedDependencies") {
+	const selected = new Map<string, { model: MavenPomModel; dependency: MavenDependency }>()
+	for (const model of chain) {
+		for (const dependency of model[field]) {
+			const key = mavenDependencyKey(dependency)
+			const previous = selected.get(key)
+			// 자식이 우선하며 같은 POM 안에서 중복되면 마지막 선언을 쓴다.
+			if (!previous || previous.model === model) {
+				selected.set(key, { model, dependency })
+			}
+		}
+	}
+	return selected
 }
 
 function buildMavenModule(
@@ -327,7 +359,10 @@ function buildMavenModule(
 	const baseProperties = { ...builtins, ...declared }
 
 	let bom: ModuleModel["bom"]
-	const bomCoordinate = [externalParent, ...chain.flatMap((model) => model.importedBoms)].find(isEgovBom)
+	const bomCoordinate =
+		externalParent && isEgovBom(externalParent)
+			? externalParent
+			: chain.flatMap((model) => model.importedBoms).find((bom) => isEgovBom(bom, baseProperties))
 	if (bomCoordinate) {
 		const version = resolveVersion(bomCoordinate.version, baseProperties, notes)
 		if (version) {
@@ -338,19 +373,31 @@ function buildMavenModule(
 	const properties = { ...(bom ? { "egovframe.rte.version": bom.version } : {}), ...baseProperties }
 	const resolve = (value: string) => resolvePlaceholders(value, properties)
 
-	const managed = chain.flatMap((model) => model.managedDependencies)
+	const managed = new Map<string, Pick<MavenDependency, "scope" | "version">>()
+	for (const [key, { dependency }] of mavenDeclarations(chain, "managedDependencies")) {
+		const resolvedKey = resolve(key)
+		const first = managed.get(resolvedKey)
+		// Maven 3: 치환 후 같은 좌표가 되면 앞선 선언의 빈 필드만 보충한다.
+		// BOM import가 있으면 관리 항목 주입 전에 importer가 키별 마지막 선언만 남긴다.
+		if (first && !chain.some((model) => model.importedBoms.length > 0)) {
+			managed.set(resolvedKey, { scope: first.scope ?? dependency.scope, version: first.version ?? dependency.version })
+		} else {
+			managed.set(resolvedKey, dependency)
+		}
+	}
 	const dependencies: CollectedDependency[] = []
-	const seen = new Set<string>()
-	for (const declaredDependency of chain.flatMap((model) => model.dependencies)) {
-		if (!MAVEN_SCOPES.has(declaredDependency.scope) || declaredDependency.optional) {
+	for (const [key, { dependency: declaredDependency }] of mavenDeclarations(chain, "dependencies")) {
+		// 제외 대상인 자식 선언도 이미 부모를 대체했다. 관리 항목은 생략한 scope와 버전만 보충한다.
+		const entry = managed.size ? managed.get(resolve(key)) : undefined
+		const scope = declaredDependency.scope ?? entry?.scope
+		if (scope && !MAVEN_SCOPES.has(resolve(scope))) {
+			continue
+		}
+		if (declaredDependency.optional && resolve(declaredDependency.optional).toLowerCase() === "true") {
 			continue
 		}
 		const groupId = resolve(declaredDependency.groupId)
 		const artifactId = resolve(declaredDependency.artifactId)
-		if (seen.has(`${groupId}:${artifactId}`)) {
-			continue
-		}
-		seen.add(`${groupId}:${artifactId}`)
 		const report = toModuleKey(artifactId) !== null ? notes : undefined
 		const collected: CollectedDependency = {
 			groupId,
@@ -365,8 +412,7 @@ function buildMavenModule(
 			collected.version = explicit
 			collected.versionOrigin = "explicit"
 		} else if (explicit === undefined) {
-			const entry = managed.find((m) => resolve(m.groupId) === groupId && resolve(m.artifactId) === artifactId)
-			const managedVersion = entry ? resolveVersion(entry.version, properties, report) : undefined
+			const managedVersion = resolveVersion(entry?.version, properties, report)
 			if (managedVersion) {
 				collected.version = managedVersion
 				collected.versionOrigin = "managed"
@@ -523,7 +569,7 @@ function buildGradleModule(
 	}
 	let bom: ModuleModel["bom"]
 	const platforms = model.platforms.length > 0 ? model.platforms : (root?.platforms ?? [])
-	const bomCoordinate = platforms.find(isEgovBom)
+	const bomCoordinate = platforms.find((platform) => isEgovBom(platform, declared))
 	if (bomCoordinate) {
 		const version = resolveVersion(bomCoordinate.version, declared, notes)
 		if (version) {
